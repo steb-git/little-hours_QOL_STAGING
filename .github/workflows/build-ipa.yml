@@ -1,0 +1,61 @@
+name: Build IPA
+
+on:
+  workflow_dispatch: # adds the "Run workflow" button
+  push:
+    branches: [ios-ipa]
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: macos-26 # has the Xcode 26.4+ that Expo 58 needs
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - run: npm ci
+
+      - name: Create the iOS project
+        run: npx expo prebuild --platform ios --no-install
+
+      - name: Install the pods
+        working-directory: ios
+        run: pod install
+
+      # Not signed: for LiveContainer, or for a sideloader that signs it itself
+      - name: Build the app
+        working-directory: ios
+        run: |
+          set -o pipefail
+          name=$(basename *.xcworkspace .xcworkspace)
+          xcodebuild -workspace "$name.xcworkspace" -scheme "$name" \
+            -configuration Release -sdk iphoneos -destination "generic/platform=iOS" \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            | tee "$RUNNER_TEMP/xcodebuild.log" | grep -E "error:|warning: .*little|\*\* |^ld: " || { tail -n 60 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
+
+      - name: Pack the IPA
+        run: |
+          app=$(ls -d ios/build/Build/Products/Release-iphoneos/*.app)
+          test -s "$app/main.jsbundle"
+          mkdir Payload
+          cp -R "$app" Payload/
+          zip -qry little-hours-unsigned.ipa Payload
+          ls -lh little-hours-unsigned.ipa
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: little-hours-unsigned-ipa
+          path: little-hours-unsigned.ipa
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: xcodebuild-log
+          path: ${{ runner.temp }}/xcodebuild.log
+          if-no-files-found: ignore
